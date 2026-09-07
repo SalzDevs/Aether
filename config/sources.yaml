@@ -1,0 +1,17 @@
+# HTTP data sources polled for live metric values.
+#
+# Each source needs an `id`, a `url`, and a positive `poll_interval_s`;
+# `timeout_s` defaults to 10 and `headers` to none. Metrics are bound to
+# sources from config/sensors.yaml with `source:` and `path:` keys, where
+# `path` is a dot-separated JSON path (array indexes allowed).
+#
+# `value:` entries in sensors.yaml are kept as the initial display value
+# and shown until the first live reading arrives.
+
+sources:
+  # Keyless public weather API; change latitude/longitude for your location.
+  - id: open_meteo
+    name: Open-Meteo Berlin
+    url: https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m,relative_humidity_2m
+    poll_interval_s: 60
+    timeout_s: 10

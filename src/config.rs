@@ -1,10 +1,14 @@
 //! YAML configuration loading: sensor registry and persisted settings.
 
+use crate::http::headers_from_pairs;
 use crate::sensor::{truncate_bytes, SensorData, MAX_METRICS, SENSOR_NAME_MAX};
+use crate::source::{HttpSource, MetricQuery};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::fs;
 
 pub const AETHER_SETTINGS_FILE: &str = "config/settings.yaml";
+pub const AETHER_SOURCES_FILE: &str = "config/sources.yaml";
 
 // Intermediate representation of one metric entry in the YAML file.
 #[derive(Deserialize)]
@@ -12,6 +16,10 @@ struct MetricSpec {
     name: Option<String>,
     unit: Option<String>,
     value: Option<f32>,
+    /// Id of the source feeding this metric (unbound when absent).
+    source: Option<String>,
+    /// Path locating the value inside the source payload.
+    path: Option<String>,
 }
 
 // Intermediate representation of one sensor entry in the YAML file.
@@ -53,25 +61,49 @@ pub fn load_sensor_config(file_name: &str) -> Result<Vec<SensorData>, String> {
 pub fn file_to_sensors(yaml: &str) -> Result<Vec<SensorData>, String> {
     let root: SensorRoot =
         serde_yaml::from_str(yaml).map_err(|e| format!("invalid yaml: {e}"))?;
-    let specs = root.sensors.ok_or("no sensors key")?;
+    sensors_from_root(&root).map(|(sensors, _)| sensors)
+}
+
+/// Parses sensors, keeping each metric's optional source binding alongside
+/// so [`load_registry`] can resolve it against the loaded sources.
+fn sensors_from_root(root: &SensorRoot) -> Result<(Vec<SensorData>, Vec<SourceBinding>), String> {
+    let specs = root.sensors.as_ref().ok_or("no sensors key")?;
     if specs.is_empty() {
         return Err("no sensors".into());
     }
 
     let mut sensors = Vec::new();
+    // (sensor id, metric name, source id, path) for metrics naming a source
+    let mut bindings = Vec::new();
     for spec in specs {
         // a sensor without an id is not usable
         let Some(id) = spec.id else { continue };
         let mut s = SensorData::new();
         s.id = id;
         s.name = truncate_bytes(spec.name.as_deref().unwrap_or(""), SENSOR_NAME_MAX);
-        for metric in spec.metrics.unwrap_or_default().iter().take(MAX_METRICS) {
+        for metric in spec.metrics.as_deref().unwrap_or_default().iter().take(MAX_METRICS) {
             // metrics with a missing/empty name are rejected by add_metric
-            s.add_metric(
-                metric.name.as_deref().unwrap_or(""),
+            let name = metric.name.as_deref().unwrap_or("");
+            if !s.add_metric(
+                name,
                 metric.unit.as_deref(),
                 metric.value.unwrap_or(0.0),
-            );
+            ) {
+                continue;
+            }
+            if let Some(source_id) = metric.source.as_deref() {
+                let Some(path) = metric.path.as_deref().filter(|p| !p.is_empty()) else {
+                    return Err(format!(
+                        "metric '{name}' names source '{source_id}' but has no path"
+                    ));
+                };
+                bindings.push(SourceBinding {
+                    sensor_id: id,
+                    metric: name.to_string(),
+                    source: source_id.to_string(),
+                    path: path.to_string(),
+                });
+            }
         }
         sensors.push(s);
     }
@@ -79,7 +111,132 @@ pub fn file_to_sensors(yaml: &str) -> Result<Vec<SensorData>, String> {
     if sensors.is_empty() {
         return Err("no usable sensors".into());
     }
-    Ok(sensors)
+    Ok((sensors, bindings))
+}
+
+// ---------------------------------------------------------------------------
+// Sources
+// ---------------------------------------------------------------------------
+
+/// One metric's binding to a source, resolved against loaded sources by
+/// [`load_registry`].
+struct SourceBinding {
+    sensor_id: i32,
+    metric: String,
+    source: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct SourceSpec {
+    id: Option<String>,
+    name: Option<String>,
+    url: Option<String>,
+    poll_interval_s: Option<u64>,
+    timeout_s: Option<u64>,
+    headers: Option<HashMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+struct SourceRoot {
+    sources: Option<Vec<SourceSpec>>,
+}
+
+/// Loads data sources from a YAML file of the form:
+///
+/// ```yaml
+/// sources:
+///   - id: weather_api
+///     name: Weather API
+///     url: https://example.com/metrics.json
+///     poll_interval_s: 10
+///     timeout_s: 5
+///     headers:
+///       Authorization: Bearer ${TOKEN}
+/// ```
+///
+/// `poll_interval_s` defaults to 60 and `timeout_s` to 10. Every source is
+/// validated (id, http(s) URL, positive intervals, well-formed headers)
+/// and duplicate ids are rejected.
+pub fn load_sources(file_name: &str) -> Result<Vec<HttpSource>, String> {
+    let text = fs::read_to_string(file_name)
+        .map_err(|_| format!("cannot open {file_name}"))?;
+    sources_from_str(&text)
+}
+
+pub fn sources_from_str(yaml: &str) -> Result<Vec<HttpSource>, String> {
+    let root: SourceRoot =
+        serde_yaml::from_str(yaml).map_err(|e| format!("invalid yaml: {e}"))?;
+    let specs = root.sources.ok_or("no sources key")?;
+
+    let mut sources = Vec::new();
+    for spec in specs {
+        let id = spec.id.unwrap_or_default();
+        let source = HttpSource {
+            id,
+            name: spec.name.unwrap_or_default(),
+            url: spec.url.unwrap_or_default(),
+            poll_interval_s: spec.poll_interval_s.unwrap_or(60),
+            timeout_s: spec.timeout_s.unwrap_or(10),
+            headers: spec
+                .headers
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        };
+        source.validate()?;
+        headers_from_pairs(&source.headers)?;
+        if sources.iter().any(|s: &HttpSource| s.id == source.id) {
+            return Err(format!("duplicate source id '{}'", source.id));
+        }
+        sources.push(source);
+    }
+    Ok(sources)
+}
+
+/// Like [`load_sources`], but a missing file means "no sources" rather
+/// than an error, so seed-only setups keep working. Malformed files are
+/// still errors.
+pub fn load_sources_or_empty(file_name: &str) -> Result<Vec<HttpSource>, String> {
+    match fs::read_to_string(file_name) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err(format!("cannot open {file_name}")),
+        Ok(text) => sources_from_str(&text),
+    }
+}
+
+/// Loads the sensor registry and binds metrics to their sources.
+/// A metric naming an unknown source, or naming a source without a path,
+/// is a loud error: silent misconfiguration would show stale seeds as if
+/// they were live. Metrics without a `source` stay unbound (`Offline`)
+/// and keep their configured `value` as the initial display value.
+pub fn load_registry(
+    sensors_file: &str,
+    sources_file: &str,
+) -> Result<(Vec<SensorData>, Vec<HttpSource>), String> {
+    let sources = load_sources_or_empty(sources_file)?;
+    let text = fs::read_to_string(sensors_file)
+        .map_err(|_| format!("cannot open {sensors_file}"))?;
+    let root: SensorRoot =
+        serde_yaml::from_str(&text).map_err(|e| format!("invalid yaml: {e}"))?;
+    let (mut sensors, bindings) = sensors_from_root(&root)?;
+
+    for binding in bindings {
+        if !sources.iter().any(|src| src.id == binding.source) {
+            return Err(format!(
+                "metric '{}' references unknown source '{}'",
+                binding.metric, binding.source
+            ));
+        }
+        let sensor = sensors
+            .iter_mut()
+            .find(|s| s.id == binding.sensor_id)
+            .expect("binding names a sensor that was just parsed");
+        if let Some(m) = sensor.find_metric_mut(&binding.metric) {
+            m.bind(binding.source, MetricQuery::new(binding.path));
+        }
+    }
+    Ok((sensors, sources))
 }
 
 
@@ -333,6 +490,160 @@ sensors:
         let sensors = load_sensor_config("config/sensors.yaml").unwrap();
         assert_eq!(sensors.len(), 5);
         assert_eq!(sensors[0].id, 1);
+    }
+
+    const SOURCES_YAML: &str = r#"
+sources:
+  - id: weather_api
+    name: Weather API
+    url: https://example.com/metrics.json
+    poll_interval_s: 10
+    timeout_s: 5
+    headers:
+      Authorization: Bearer TOKEN
+  - id: minimal
+    url: http://localhost:8080/m.json
+"#;
+
+    #[test]
+    fn sources_parse_with_defaults() {
+        let sources = sources_from_str(SOURCES_YAML).unwrap();
+        assert_eq!(sources.len(), 2);
+
+        assert_eq!(sources[0].id, "weather_api");
+        assert_eq!(sources[0].poll_interval_s, 10);
+        assert_eq!(sources[0].timeout_s, 5);
+        assert_eq!(
+            sources[0].headers,
+            vec![("Authorization".to_string(), "Bearer TOKEN".to_string())]
+        );
+
+        // absent intervals and headers fall back to defaults
+        assert_eq!(sources[1].poll_interval_s, 60);
+        assert_eq!(sources[1].timeout_s, 10);
+        assert!(sources[1].headers.is_empty());
+    }
+
+    #[test]
+    fn sources_reject_bad_entries() {
+        // missing url
+        assert!(sources_from_str("sources:\n  - id: x\n").is_err());
+        // non-http url
+        assert!(sources_from_str(
+            "sources:\n  - id: x\n    url: ftp://example.com/m\n"
+        )
+        .is_err());
+        // zero interval
+        assert!(sources_from_str(
+            "sources:\n  - id: x\n    url: http://example.com/m\n    poll_interval_s: 0\n"
+        )
+        .is_err());
+        // duplicate ids
+        assert!(sources_from_str(
+            "sources:\n  - id: x\n    url: http://a.example/m\n  - id: x\n    url: http://b.example/m\n"
+        )
+        .is_err());
+        // invalid header
+        assert!(sources_from_str(
+            "sources:\n  - id: x\n    url: http://example.com/m\n    headers:\n      'bad name': v\n"
+        )
+        .is_err());
+        // missing key and garbage
+        assert!(sources_from_str("other: 1\n").is_err());
+        assert!(sources_from_str("sources:\n  - id: %%%\n").is_err());
+    }
+
+    #[test]
+    fn load_sources_missing_file_fails() {
+        assert!(load_sources("config/does_not_exist.yaml").is_err());
+    }
+
+    #[test]
+    fn load_sources_or_empty_tolerates_missing_file() {
+        let sources = load_sources_or_empty("config/does_not_exist.yaml").unwrap();
+        assert!(sources.is_empty());
+    }
+
+    const REGISTRY_YAML: &str = r#"
+sensors:
+  - id: 1
+    name: weather_station
+    metrics:
+      - name: temperature
+        unit: C
+        value: 20.0
+        source: weather_api
+        path: current.temperature_2m
+      - name: note
+        unit: ""
+        value: 1.0
+"#;
+
+    fn write_temp(name: &str, content: &str) -> String {
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn load_registry_binds_metrics_to_sources() {
+        let sensors_path = write_temp("aether_registry_sensors.yaml", REGISTRY_YAML);
+        let sources_path = write_temp("aether_registry_sources.yaml", SOURCES_YAML);
+
+        let (sensors, sources) = load_registry(&sensors_path, &sources_path).unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sensors.len(), 1);
+
+        let t = sensors[0].find_metric("temperature").unwrap();
+        assert_eq!(t.source, "weather_api");
+        assert_eq!(t.query.path, "current.temperature_2m");
+        assert_eq!(t.value, 20.0); // seed kept as initial display value
+
+        // unbound metric stays offline with its seed
+        let n = sensors[0].find_metric("note").unwrap();
+        assert!(n.source.is_empty());
+        assert_eq!(n.status, crate::source::SourceStatus::Offline);
+    }
+
+    #[test]
+    fn load_registry_rejects_unknown_source() {
+        let sensors = REGISTRY_YAML.replace("weather_api", "nope");
+        let sensors_path = write_temp("aether_registry_bad_src.yaml", &sensors);
+        let sources_path = write_temp("aether_registry_bad_src_src.yaml", SOURCES_YAML);
+
+        let err = load_registry(&sensors_path, &sources_path).unwrap_err();
+        assert!(err.contains("unknown source"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn load_registry_rejects_source_without_path() {
+        let sensors = REGISTRY_YAML.replace("path: current.temperature_2m", "path: ''");
+        let sensors_path = write_temp("aether_registry_no_path.yaml", &sensors);
+        let sources_path = write_temp("aether_registry_no_path_src.yaml", SOURCES_YAML);
+
+        let err = load_registry(&sensors_path, &sources_path).unwrap_err();
+        assert!(err.contains("no path"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn load_registry_missing_sources_file_means_unresolvable() {
+        // no sources file: metrics naming a source cannot resolve
+        let sensors_path = write_temp("aether_registry_nosrc.yaml", REGISTRY_YAML);
+        let err = load_registry(&sensors_path, "config/does_not_exist.yaml").unwrap_err();
+        assert!(err.contains("unknown source"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn load_registry_seed_only_when_nothing_bound() {
+        // metrics without a `source` load fine with no sources file
+        let sensors_path = write_temp(
+            "aether_registry_seed.yaml",
+            "sensors:\n  - id: 1\n    name: bare\n    metrics:\n      - name: v\n        value: 3.0\n",
+        );
+        let (sensors, sources) =
+            load_registry(&sensors_path, "config/does_not_exist.yaml").unwrap();
+        assert!(sources.is_empty());
+        assert_eq!(sensors[0].find_metric("v").unwrap().value, 3.0);
     }
 
     #[test]

@@ -6,7 +6,9 @@ description = "Aether is a small application that displays sensor readings from 
 
 [dependencies]
 raylib = "5"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 serde_yaml = "0.9"
 
 [profile.dev]

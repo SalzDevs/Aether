@@ -7,6 +7,7 @@
 pub mod config;
 pub mod dashboard;
 pub mod history;
+pub mod http;
 pub mod layout;
 pub mod scheduler;
 pub mod sensor;

@@ -113,6 +113,42 @@ Each sensor requires:
 
 Note: a `%` unit must be quoted (`"%"`) because YAML reserves the percent sign.
 
+## Data sources
+
+Live values come from HTTP endpoints declared in:
+
+```text
+config/sources.yaml
+```
+
+Example:
+
+```yaml
+sources:
+  - id: weather_api
+    name: Weather API
+    url: https://example.com/metrics.json
+    poll_interval_s: 10
+    timeout_s: 5
+    headers:
+      Authorization: Bearer TOKEN
+```
+
+Metrics opt into live polling from `config/sensors.yaml`:
+
+```yaml
+metrics:
+  - name: temperature
+    unit: C
+    value: 22.5          # initial display value until live data arrives
+    source: weather_api  # id from sources.yaml
+    path: current.temperature_2m  # dot-separated JSON path
+```
+
+Each source is polled on a background thread, so slow or unreachable
+endpoints never freeze the dashboard. Metrics without a `source` keep
+their configured `value` statically.
+
 
 ## Controls
 

@@ -5,9 +5,13 @@ sensors:
       - name: temperature
         unit: C
         value: 22.5
+        source: open_meteo
+        path: current.temperature_2m
       - name: humidity
         unit: "%"
         value: 45
+        source: open_meteo
+        path: current.relative_humidity_2m
 
   - id: 2
     name: pressure_sensor
