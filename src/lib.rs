@@ -10,4 +10,5 @@ pub mod history;
 pub mod layout;
 pub mod scheduler;
 pub mod sensor;
+pub mod source;
 pub mod theme;
