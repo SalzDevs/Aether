@@ -1,15 +1,14 @@
 use aether::config::load_sensor_config;
 use aether::dashboard::{Dashboard, FrameInput};
 use aether::history::SensorHistory;
-use aether::scheduler::{unix_now, Task};
 use aether::sensor::SensorData;
 use raylib::prelude::*;
 
 /// One reading history per sensor, seeded with the config snapshot.
+// (Phase 3 will replace the config snapshot with live HTTP readings.)
 const HISTORY_CAPACITY: usize = 64;
 
-/// Seconds between simulated sensor updates (the C mock task period).
-const SENSOR_PERIOD_S: u32 = 3;
+
 
 fn main() {
     const INITIAL_WIDTH: i32 = 800;
@@ -38,7 +37,8 @@ fn main() {
 
     // Load sensors from config; the Vec stays alive and acts as the
     // registry: the single, authoritative copy of each sensor's state.
-    let mut sensors: Vec<SensorData> = match load_sensor_config("config/sensors.yaml") {
+    // (Phase 3 will bind these to live HTTP data sources.)
+    let sensors: Vec<SensorData> = match load_sensor_config("config/sensors.yaml") {
         Ok(s) => s,
         Err(e) => {
             eprintln!("AETHER: {e}");
@@ -49,7 +49,7 @@ fn main() {
     let mut dashboard = Dashboard::new(&thread, &mut rl, &sensors);
 
     // One reading history per sensor, seeded with the config snapshot
-    let mut histories: Vec<SensorHistory> = sensors
+    let histories: Vec<SensorHistory> = sensors
         .iter()
         .map(|s| {
             let mut h = SensorHistory::new(HISTORY_CAPACITY);
@@ -58,27 +58,11 @@ fn main() {
         })
         .collect();
 
-    // One task per sensor: the scheduler decides WHEN, the loop decides
-    // WHAT to do (update the registry entry and push a reading).
-    let mut tasks: Vec<Task> = (0..sensors.len())
-        .map(|_| Task::new(SENSOR_PERIOD_S, None, unix_now()))
-        .collect();
-
     while !rl.window_should_close() {
         let (screen_w, screen_h) = (rl.get_screen_width(), rl.get_screen_height());
         let input = FrameInput::gather(&rl);
 
-        {
-            let mut d = rl.begin_drawing(&thread);
-            dashboard.draw(&mut d, &sensors, &histories, screen_w, screen_h, &input);
-        } // draw handle dropped before the state updates below
-
-        for (i, task) in tasks.iter_mut().enumerate() {
-            if task.should_run(unix_now()) {
-                sensors[i].update(rl.get_time() as f32);
-                histories[i].push(sensors[i].clone());
-                task.last_run = unix_now();
-            }
-        }
+        let mut d = rl.begin_drawing(&thread);
+        dashboard.draw(&mut d, &sensors, &histories, screen_w, screen_h, &input);
     }
 }

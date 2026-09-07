@@ -1,7 +1,6 @@
 //! A minimal sensor identity plus an open-ended list of metrics.
-//! Nothing outside the simulation knows which metrics exist.
+//! Nothing outside the data sources knows which metrics exist.
 
-use crate::rng;
 use std::fmt;
 
 /// Maximum number of metrics a single sensor can carry.
@@ -32,8 +31,6 @@ pub struct Metric {
     pub name: String,
     pub unit: String,
     pub value: f32,
-    /// Value loaded from config; simulation models may reference it.
-    pub initial_value: f32,
 }
 
 /// A sensor is an identity plus an open-ended list of metrics.
@@ -42,8 +39,6 @@ pub struct SensorData {
     pub id: i32,
     pub name: String,
     pub metrics: Vec<Metric>,
-    /// Timestamp of the last [`sensor_data_update`] call.
-    pub last_update_s: f32,
 }
 
 /// A minimal sensor identity (kept for parity with the C `sensor` type).
@@ -64,12 +59,10 @@ impl SensorData {
             id: 0,
             name: String::new(),
             metrics: Vec::new(),
-            last_update_s: 0.0,
         }
     }
 
-    /// Adds a metric with the given name, unit and initial value.
-    /// The metric's value starts at `initial_value`.
+    /// Adds a metric with the given name, unit and value.
     /// Returns false if the sensor is full or the name is missing/empty.
     pub fn add_metric(&mut self, name: &str, unit: Option<&str>, value: f32) -> bool {
         if name.is_empty() {
@@ -82,7 +75,6 @@ impl SensorData {
             name: truncate_bytes(name, METRIC_NAME_MAX),
             unit: truncate_bytes(unit.unwrap_or(""), METRIC_UNIT_MAX),
             value,
-            initial_value: value,
         });
         true
     }
@@ -125,37 +117,6 @@ pub fn fmt_g(v: f32) -> String {
     }
 }
 
-/// Each update moves a metric by up to +/- this fraction of its initial
-/// value. Metrics with an initial value of 0 stay constant.
-const RANDOM_WALK_FRACTION: f32 = 0.05;
-
-fn random_walk(value: f32, max_delta: f32) -> f32 {
-    let delta = (rng::rand01() * 2.0 - 1.0) * max_delta;
-    let next = value + delta;
-    if next > 0.0 {
-        next
-    } else {
-        0.0
-    }
-}
-
-impl SensorData {
-    /// Placeholder simulation: nudges every metric around its initial value.
-    /// Replace with real data sources later.
-    pub fn update(&mut self, time_s: f32) {
-        self.last_update_s = time_s;
-
-        for m in &mut self.metrics {
-            let initial_value = m.initial_value.abs();
-            let max_delta = initial_value * RANDOM_WALK_FRACTION;
-            if max_delta <= 0.0 {
-                continue;
-            }
-            m.value = random_walk(m.value, max_delta);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,7 +139,6 @@ mod tests {
         let d = SensorData::new();
         assert_eq!(d.id, 0);
         assert!(d.metrics.is_empty());
-        assert_eq!(d.last_update_s, 0.0);
     }
 
     #[test]
@@ -191,7 +151,6 @@ mod tests {
         assert_eq!(m.name, "temperature");
         assert_eq!(m.unit, "C");
         assert_eq!(m.value, 22.5);
-        assert_eq!(m.initial_value, 22.5);
     }
 
     #[test]
@@ -217,69 +176,6 @@ mod tests {
         d.add_metric("a", Some(""), 1.0);
         assert!(d.find_metric("a").is_some());
         assert!(d.find_metric("b").is_none());
-    }
-
-    #[test]
-    fn update_changes_values() {
-        let mut d = make_default_sensor();
-
-        rng::srand(42);
-        d.update(0.0);
-        let temp1 = d.find_metric("temperature").unwrap().value;
-
-        d.update(1.0);
-        assert_ne!(d.find_metric("temperature").unwrap().value, temp1);
-    }
-
-    #[test]
-    fn update_is_deterministic_with_seed() {
-        let mut d1 = make_default_sensor();
-        let mut d2 = make_default_sensor();
-
-        rng::srand(42);
-        d1.update(5.0);
-
-        rng::srand(42);
-        d2.update(5.0);
-
-        for i in 0..d1.metrics.len() {
-            assert_eq!(d1.metrics[i].value, d2.metrics[i].value);
-        }
-    }
-
-    #[test]
-    fn update_stays_near_initial_value() {
-        const FRACTION: f32 = 0.05;
-        let mut d = make_default_sensor();
-
-        rng::srand(7);
-        d.update(0.0);
-
-        let m = d.find_metric("temperature").unwrap();
-        let max_delta = 20.0 * FRACTION + 0.001;
-        assert!(m.value > 20.0 - max_delta && m.value < 20.0 + max_delta);
-    }
-
-    #[test]
-    fn update_never_negative() {
-        let mut d = make_default_sensor();
-
-        rng::srand(1234);
-        for i in 0..100 {
-            d.update(i as f32);
-            assert!(d.find_metric("temperature").unwrap().value >= 0.0);
-            assert!(d.find_metric("humidity").unwrap().value >= 0.0);
-        }
-    }
-
-    #[test]
-    fn zero_initial_value_metric_stays_constant() {
-        let mut d = SensorData::new();
-        d.add_metric("offset", Some(""), 0.0);
-
-        rng::srand(99);
-        d.update(10.0);
-        assert_eq!(d.find_metric("offset").unwrap().value, 0.0);
     }
 
     #[test]

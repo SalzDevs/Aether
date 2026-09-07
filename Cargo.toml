@@ -2,7 +2,7 @@
 name = "aether"
 version = "0.1.0"
 edition = "2021"
-description = "Aether is a small application that simulates sensor readings and displays them in a real-time dashboard."
+description = "Aether is a small application that displays sensor readings from configured HTTP data sources in a real-time dashboard."
 
 [dependencies]
 raylib = "5"

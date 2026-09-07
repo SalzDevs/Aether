@@ -6,10 +6,6 @@ use std::fs;
 
 pub const AETHER_SETTINGS_FILE: &str = "config/settings.yaml";
 
-// ---------------------------------------------------------------------------
-// Sensor config
-// ---------------------------------------------------------------------------
-
 // Intermediate representation of one metric entry in the YAML file.
 #[derive(Deserialize)]
 struct MetricSpec {
@@ -86,9 +82,6 @@ pub fn file_to_sensors(yaml: &str) -> Result<Vec<SensorData>, String> {
     Ok(sensors)
 }
 
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -235,7 +228,6 @@ sensors:
 
         let humidity = sensors[0].find_metric("humidity").unwrap();
         assert_eq!(humidity.unit, "%");
-        assert_eq!(humidity.initial_value, 45.0);
 
         let pressure = sensors[1].find_metric("pressure").unwrap();
         assert_eq!(pressure.value, 1013.25);

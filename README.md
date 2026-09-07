@@ -5,7 +5,7 @@
 
 [![Aether CI](https://github.com/SalzDevs/Aether/actions/workflows/ci.yml/badge.svg)](https://github.com/SalzDevs/Aether/actions/workflows/ci.yml)
 
-Aether is a small Rust application that simulates sensor readings and displays them in a real-time Raylib dashboard.
+Aether is a small Rust application that displays sensor readings from configured HTTP data sources in a real-time Raylib dashboard.
 
 <p align="center">
   <img src="docs/screenshot.png" width="720" alt="Aether dashboard">
@@ -73,7 +73,7 @@ cargo test
 
 The test suite covers:
 
-- sensor initialization and simulated updates;
+- sensor initialization and metric storage;
 - reading history ordering, oldest-entry eviction, and metric statistics;
 - task scheduling;
 - YAML configuration loading, including malformed input, unknown keys,

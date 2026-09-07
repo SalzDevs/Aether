@@ -63,7 +63,6 @@ pub struct Dashboard {
     font: WeakFont,
     logo: Option<Texture2D>,
 
-    // --- Animation state (one slot per metric, indexed sensor*MAX_METRICS+metric) ---
     display: Vec<f32>,  // smoothed value currently shown
     prev: Vec<f32>,     // last actual value seen (change detection)
     dir: Vec<i8>,       // direction of last change: -1, 0, +1
@@ -152,7 +151,7 @@ impl Dashboard {
         apply_theme_preset(&mut self.theme, &mut self.settings.theme, index);
     }
 
-    /// Advances value smoothing and change-indicator timers by dt seconds.
+    // Advances value smoothing and change-indicator timers by dt seconds.
     fn update_animations(&mut self, sensors: &[SensorData], dt: f32) {
         let mut alpha = dt * self.theme.value_smoothing;
         if alpha > 1.0 {
@@ -245,8 +244,8 @@ impl Dashboard {
         );
     }
 
-    /// Draws the metric's reading history as a small trend line between
-    /// the label and the value. Returns the width consumed (0 if skipped).
+    // Draws the metric's reading history as a small trend line between
+    // the label and the value. Returns the width consumed (0 if skipped).
     #[allow(clippy::too_many_arguments)]
     fn draw_sparkline(
         &self,
