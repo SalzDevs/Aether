@@ -5,7 +5,7 @@
 
 [![Aether CI](https://github.com/SalzDevs/Aether/actions/workflows/ci.yml/badge.svg)](https://github.com/SalzDevs/Aether/actions/workflows/ci.yml)
 
-Aether is a small Rust application that displays sensor readings from configured HTTP data sources in a real-time Raylib dashboard.
+Aether is a small C99 application that displays sensor readings from configured HTTP data sources in a real-time Raylib dashboard.
 
 <p align="center">
   <img src="docs/screenshot.png" width="720" alt="Aether dashboard">
@@ -23,10 +23,13 @@ Aether is a small Rust application that displays sensor readings from configured
   `Alt/Cmd + 1..9`
 - Settings modal to toggle trend lines, value animation, and change
   indicators at runtime
+- HTTP data sources polled on background threads (CivetWeb + OpenSSL),
+  so slow or unreachable endpoints never freeze the dashboard
+- Liveness model per metric: live, stale, offline, or error with reason
 - Fixed-slot task scheduler decoupled from data handling
 - Bounded per-sensor reading history (ring buffers)
-- Unit tests for configuration, history, scheduler, sensor, and
-  dashboard layout modules
+- Unit tests for configuration, history, scheduler, sensor, source,
+  HTTP mapping, and dashboard layout modules
 
 ## Demo
 
@@ -36,31 +39,52 @@ Aether is a small Rust application that displays sensor readings from configured
 
 ## Requirements
 
-- Rust toolchain ([rustup](https://rustup.io))
+- C compiler with C99 support (GCC or Clang)
+- `make`
+- `pkg-config`
+- Raylib
+- libyaml
+- OpenSSL 3 (OpenSSL 1.1 also works)
 
-Raylib and serde-yaml are pulled in automatically by Cargo. On Linux the
-raylib build additionally needs the X11/OpenGL development headers, e.g.:
+CivetWeb (HTTP client) and cJSON (JSON parsing) are vendored under
+`third_party/` — both MIT licensed, no installation needed.
+
+### macOS
 
 ```sh
-sudo apt-get install cmake libx11-dev libxrandr-dev libxi-dev \
-  libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev \
-  libasound2-dev
+brew install raylib libyaml openssl pkg-config
 ```
 
-macOS needs nothing beyond the Xcode command-line tools.
+### Linux
+
+```sh
+sudo apt-get install gcc make pkg-config cmake \
+  libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+  libgl1-mesa-dev libglu1-mesa-dev libasound2-dev \
+  libyaml-dev libssl-dev
+```
+
+(The X11/OpenGL headers are needed because raylib links them even for
+a headless compile.)
 
 ## Build and run
 
 Build the application:
 
 ```sh
-cargo build --release
+make
 ```
 
 Run it:
 
 ```sh
-cargo run
+./main
+```
+
+Clean generated files:
+
+```sh
+make clean
 ```
 
 ## Run tests
@@ -68,16 +92,18 @@ cargo run
 Build and run all unit tests:
 
 ```sh
-cargo test
+make test
 ```
 
 The test suite covers:
 
-- sensor initialization and metric storage;
+- sensor metrics, source binding, reading application, and liveness;
+- HTTP JSON path mapping, backoff, timeouts, and error handling
+  (against loopback mock servers);
 - reading history ordering, oldest-entry eviction, and metric statistics;
 - task scheduling;
 - YAML configuration loading, including malformed input, unknown keys,
-  missing ids, and growing registries;
+  missing ids, growing registries, and source validation;
 - dashboard layout math: tab capacity, pagination limits, and range mapping.
 
 ## Configuration
@@ -166,31 +192,33 @@ their configured `value` statically.
 ```text
 .
 ├── assets/fonts/    Bundled font (JetBrains Mono, SIL OFL)
-├── config/          Sensor configuration YAML
+├── config/          Sensor and source configuration YAML
 ├── docs/            Screenshots and demo media
-├── src/config.rs    YAML config parsing (sensor registry and settings)
-├── src/sensor.rs    Sensor data types and simulation
-├── src/history.rs   Bounded per-sensor reading history (ring buffer)
-├── src/scheduler.rs Periodic task scheduling
-├── src/layout.rs    Raylib-free layout and formatting math
-├── src/theme.rs     Theme tokens and presets
-├── src/dashboard.rs Dashboard rendering (Raylib)
-├── src/main.rs      Application entry point
-└── Cargo.toml       Build and dependency manifest
+├── third_party/    Vendored CivetWeb (HTTP) and cJSON (JSON), both MIT
+├── config/          YAML parsing: sensors, sources, settings (libyaml)
+├── sensor/          Sensor data model and source-bound readings
+├── source/          Data-source types, status model, validation
+├── history/         Bounded per-sensor reading history (ring buffer)
+├── scheduler/       Periodic task scheduling
+├── http/            HTTP polling workers (CivetWeb + cJSON + pthreads)
+├── ui/              Dashboard rendering, layout math, theme (Raylib)
+├── tests/           Unit tests (one executable per module)
+├── main.c           Application entry point
+└── Makefile         Build and test commands
 ```
 
 ## Architecture
 
 ```text
-sensors.yaml
-     │
-     ▼
-configuration parser
-     │
-     ▼
-sensor registry ◄── scheduled sensor tasks (update in place)
-     │                    │
-     ▼                    ▼
+sensors.yaml + sources.yaml
+      │
+      ▼
+configuration parser (binds metrics to sources)
+      │
+      ▼
+sensor registry ◄── HTTP poll workers (one thread per source)
+      │                    │
+      ▼                    ▼
 Raylib dashboard     per-sensor reading history (ring buffers)
 ```
 

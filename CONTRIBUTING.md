@@ -1,55 +1,62 @@
 # Contributing to Aether
 
 Thanks for your interest in contributing! Aether is a small, intentionally
-simple Rust project — the goal is a readable, dependency-light codebase.
+simple C99 project — the goal is a readable, dependency-light codebase.
 
 ## Getting started
 
-Requirements: a Rust toolchain (install via [rustup](https://rustup.io)).
+Requirements: a C99 compiler, `make`, `pkg-config`, [raylib](https://www.raylib.com/),
+libyaml, and OpenSSL.
 
 ```sh
 git clone https://github.com/SalzDevs/Aether.git
 cd Aether
-cargo build    # build the app
-cargo test     # run the unit tests
-cargo run      # run the dashboard
+make        # build the app
+make test   # build and run the unit tests
+./main      # run the dashboard
 ```
 
-Raylib and serde-yaml are pulled in automatically by Cargo. On Linux, the
-raylib build additionally needs the X11/OpenGL development headers (see the
-README's Requirements section).
+On macOS: `brew install raylib libyaml openssl pkg-config`
+On Linux: install `libraylib-dev`, `libyaml-dev` and `libssl-dev` (names vary
+by distro), plus the X11/OpenGL headers raylib needs (see README).
+
+CivetWeb (HTTP client) and cJSON (JSON parsing) are vendored under
+`third_party/` — both MIT licensed, no installation needed.
 
 ## Where things live
 
 | Path | Responsibility |
 | --- | --- |
-| `src/config.rs` | YAML config parsing (sensor registry and persisted settings) |
-| `src/sensor.rs` | The data model: a sensor is an id, a name, and a list of `{name, unit, value}` metrics |
-| `src/history.rs` | Bounded per-sensor reading history (ring buffers) |
-| `src/scheduler.rs` | Periodic task scheduling — decides *when*, never touches data structures |
-| `src/dashboard.rs` | Dashboard rendering (Raylib) |
-| `src/layout.rs` | Raylib-free layout and formatting math |
-| `src/theme.rs` | Theme tokens and presets |
+| `config/` | YAML config parsing: sensors, sources, settings (libyaml event API) |
+| `sensor/` | The data model: a sensor is an id, a name, and a list of `{name, unit, value}` metrics bound to sources |
+| `source/` | Data-source types, liveness model (`live/stale/offline/error`), validation |
+| `history/` | Bounded per-sensor reading history (ring buffers) |
+| `scheduler/` | Periodic task scheduling — decides *when*, never touches data structures |
+| `http/` | HTTP polling workers (CivetWeb + cJSON + pthreads), JSON path mapping |
+| `ui/` | Dashboard rendering (Raylib), theme tokens, and Raylib-free layout math |
+| `tests/` | One executable per module (`make test` runs them all) |
 
 ## Ground rules
 
-- **No warnings.** The build is checked with `cargo clippy -- -D warnings` in
-  CI; PRs with warnings won't pass.
+- **C99, no warnings.** The build uses `-Wall -Wextra`; PRs with warnings won't pass CI.
+  (Third-party sources under `third_party/` are exempt.)
 - **Keep modules in their lane.** The scheduler must not touch data structures,
-  the UI must not mutate sensor state, and nothing outside `sensor.rs` should
-  know which metrics exist. When in doubt, look at how existing modules
-  exchange data (registries, ring buffers, action structs).
-- **Tests for logic.** Pure functions live in `src/layout.rs` or the module
-  they extend, with tests alongside in `#[cfg(test)]` blocks. Rendering code
-  is exempt.
-- **Match the existing style**: `rustfmt` formatting, `snake_case` functions,
-  comments explain *why*.
+  the UI must not mutate sensor state, and nothing outside `sensor/` should
+  know which metrics exist. The UI never fabricates values: every value
+  arrives as a validated reading or stays at its configured seed. When in
+  doubt, look at how existing modules exchange data (registries, ring buffers,
+  outcome queues).
+- **Tests for logic.** Pure functions belong in `ui/layout.c` or the module
+  they extend, with tests in `tests/test_*.c`. Rendering code and live
+  network access are exempt (HTTP tests use loopback mock servers).
+- **Match the existing style**: 2-space indent, `snake_case` functions,
+  `camelCase` locals, comments explain *why*.
 
 ## Submitting changes
 
 1. Open or comment on an issue first if the change is architectural.
 2. Create a feature branch.
-3. Make sure `cargo test` passes and `cargo clippy --all-targets` is clean.
+3. Make sure `make test` passes and `make` builds without warnings.
 4. Open a pull request with a short description of *what* and *why*.
 
 Small, focused PRs get merged fastest.

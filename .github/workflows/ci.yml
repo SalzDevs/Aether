@@ -16,26 +16,19 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      # raylib's cmake build links against X11/OpenGL even for a headless
-      # compile, so the dev headers must be present
-      - name: Install raylib build dependencies
+      # The C build needs: a compiler, X11/OpenGL headers (raylib links
+      # them even for a headless compile), libyaml, and OpenSSL (civetweb
+      # links it directly for HTTPS polling).
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            cmake \
+            gcc make pkg-config cmake \
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
-            libgl1-mesa-dev libglu1-mesa-dev libasound2-dev
+            libgl1-mesa-dev libglu1-mesa-dev libasound2-dev \
+            libyaml-dev libssl-dev
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache cargo registry and build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Run tests
-        run: cargo test
-
-      - name: Lint
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Build and run tests
+        run: |
+          make clean
+          make test
